@@ -1,6 +1,6 @@
 {
   "name": "Alma",
-  "identifier": "com.yetone.alma.native",
+  "identifier": "net.zacard.alma",
   "version": "0.1.0",
   "out": "build",
   "macos": {

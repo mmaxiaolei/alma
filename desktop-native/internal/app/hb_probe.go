@@ -427,7 +427,7 @@ func hbIsOwnApp(f *hbFrontApp, ownPid int) bool {
 		return false
 	}
 	switch hbDeref(f.BundleID) {
-	case "com.yetone.alma", "com.github.Electron", "com.electron.electron":
+	case "net.zacard.alma", "com.yetone.alma", "com.github.Electron", "com.electron.electron":
 		return true
 	}
 	if f.Pid != nil && *f.Pid == ownPid {

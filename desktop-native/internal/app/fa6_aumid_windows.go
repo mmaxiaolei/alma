@@ -28,7 +28,7 @@ import (
 // such a shortcut (a zip or a development build) the process keeps the
 // shell's ID: toasts of an ID no shortcut has are dropped.
 
-const fa6AppUserModelID = "com.yetone.alma"
+const fa6AppUserModelID = "net.zacard.alma"
 
 type fa6GUID struct {
 	d1     uint32

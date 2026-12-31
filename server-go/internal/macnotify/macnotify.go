@@ -58,6 +58,7 @@ func DBCandidates() []string {
 // Never routed: Alma's own banners (already about the main conversation) and
 // system plumbing (Wi-Fi, Bluetooth, Screen Time…).
 var alwaysSkipped = []*lazyre.Regexp{
+	lazyre.New(`^net\.zacard\.alma`),
 	lazyre.New(`^com\.yetone\.alma`),
 	lazyre.New(`^com\.github\.electron$`),
 	lazyre.New(`^_system_center_:`),
