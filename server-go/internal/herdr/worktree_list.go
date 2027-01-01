@@ -344,6 +344,9 @@ func (s *Service) worktreeRemove(w http.ResponseWriter, r *http.Request, body []
 		rpcError(w, r, http.StatusBadRequest, "bad_request", "workspace is required")
 		return nil
 	}
+	if b.Val("delete_branch") == true || b.Val("force") == true || b.Val("force_branch") == true || b.Val("archive_agy") == true {
+		return s.worktreeRemoveExtended(w, r, b)
+	}
 	var also []string // the workspaces a client shows as one with it
 	ids, _ := b.Val("also").([]any)
 	for _, v := range ids {

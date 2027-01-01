@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -66,6 +67,9 @@ type CallRouter struct {
 	WorktreesDir func() string
 	// GitPrefs is the Git workflow settings, options.gitPrefs (nil: none).
 	GitPrefs func() gitprefs.Prefs
+
+	repoStatusOnce sync.Once
+	repoStatus     *repoStatusCache
 }
 
 // NewCallRouter makes the router's state in dataDir, as the service's
