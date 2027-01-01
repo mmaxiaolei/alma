@@ -261,14 +261,16 @@ func (s *ChatStore) SetWorking(working bool) {
 	}
 }
 
-// SyncSession immediately restarts the live stream when the snapshot names a
-// different non-empty session for this pane than the store currently shows.
+// SyncSession immediately restarts the live stream or wakes an unavailable
+// store when the snapshot names a different non-empty session for this pane
+// (including transitioning from no_agent_session / empty session_id to a
+// resumed session).
 func (s *ChatStore) SyncSession(sessionID string) {
 	if sessionID == "" {
 		return
 	}
 	s.mu.Lock()
-	if s.sessionID == "" || s.sessionID == sessionID {
+	if s.sessionID == sessionID || (s.sessionID == "" && s.state.Phase.Kind != "unavailable" && s.followCancel == nil) {
 		s.mu.Unlock()
 		return
 	}

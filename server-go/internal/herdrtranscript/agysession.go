@@ -40,14 +40,16 @@ const AgyCommand = `(^|/)(agy|antigravity|antigravity-cli)( |$)`
 const agyUUID = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
 
 var (
-	agyUUIDRe      = lazyre.New(`^` + agyUUID + `$`)
-	agyPresenceRe  = lazyre.New(`[\\/]presence[\\/]([^\\/]+)\.lock$`)
-	agyPsRe        = lazyre.New(`^` + jsS + `*(\d+)` + jsS + `+(` + jsDot + `*)$`)
-	agyLogPidRe    = lazyre.New(`Starting language server process with pid (\d+)`)
-	agyLogStreamRe = lazyre.New(`\] [Ss][Tt][Rr][Ee][Aa][Mm][Ii][Nn][Gg] [Cc][Oo][Nn][Vv][Ee][Rr][Ss][Aa][Tt][Ii][Oo][Nn] (` + agyUUID + `)\b`)
-	agyLogLabelRe  = lazyre.New(`Propagating selected model override to backend: label="([^"\n]*)"`)
-	agyLogModeRe   = lazyre.New(`\] SetCycleMode called: ?([^\r\n]*)`)
-	agyTimeRe      = lazyre.New(`^(\d{4}-\d\d-\d\dT?` + jsS + `?\d\d:\d\d:\d\d)(\.\d+)?(` + jsDot + `*)$`)
+	agyUUIDRe           = lazyre.New(`^` + agyUUID + `$`)
+	agyPresenceRe       = lazyre.New(`[\\/]presence[\\/]([^\\/]+)\.lock$`)
+	agyLogFileRe        = lazyre.New(`[\\/]log[\\/][^\\/]+\.log$`)
+	agyPsRe             = lazyre.New(`^` + jsS + `*(\d+)` + jsS + `+(` + jsDot + `*)$`)
+	agyLogPidRe         = lazyre.New(`Starting language server process with pid (\d+)`)
+	agyLogStreamRe      = lazyre.New(`\] [Ss][Tt][Rr][Ee][Aa][Mm][Ii][Nn][Gg] [Cc][Oo][Nn][Vv][Ee][Rr][Ss][Aa][Tt][Ii][Oo][Nn] (` + agyUUID + `)\b`)
+	agyLogStreamEventRe = lazyre.New(`\] (?:[Ss][Tt][Rr][Ee][Aa][Mm][Ii][Nn][Gg] [Cc][Oo][Nn][Vv][Ee][Rr][Ss][Aa][Tt][Ii][Oo][Nn] (` + agyUUID + `)\b|[Ss][Tt][Oo][Pp][Pp][Ii][Nn][Gg] [Cc][Oo][Nn][Vv][Ee][Rr][Ss][Aa][Tt][Ii][Oo][Nn] [Ss][Tt][Rr][Ee][Aa][Mm]\b)`)
+	agyLogLabelRe       = lazyre.New(`Propagating selected model override to backend: label="([^"\n]*)"`)
+	agyLogModeRe        = lazyre.New(`\] SetCycleMode called: ?([^\r\n]*)`)
+	agyTimeRe           = lazyre.New(`^(\d{4}-\d\d-\d\dT?` + jsS + `?\d\d:\d\d:\d\d)(\.\d+)?(` + jsDot + `*)$`)
 )
 
 // AgyPair is one entry of a JS Map, kept in insertion order.
@@ -350,7 +352,10 @@ type agyLogState struct {
 	pid, born float64
 	read      int64
 	id        string
-	tail      string
+	// liveID is the currently streaming conversation from this log, cleared
+	// when agy logs "Stopping conversation stream" (e.g. /new).
+	liveID string
+	tail   string
 }
 
 // agyLogs is each log read so far.
@@ -389,10 +394,20 @@ func agyLogNow(file string, lg *agyLogState) string {
 		// A line cut by the read is finished by the next one.
 		text := lg.tail + string(buf[:n])
 		nl := strings.LastIndexByte(text, '\n')
-		if id := AgyLogConversation(text[:nl+1]); id != "" {
-			lg.id = id
+		if nl >= 0 {
+			chunk := text[:nl+1]
+			if id := AgyLogConversation(chunk); id != "" {
+				lg.id = id
+			}
+			for _, m := range agyLogStreamEventRe.FindAllStringSubmatch(chunk, -1) {
+				if m[1] != "" {
+					lg.liveID = strings.ToLower(m[1])
+				} else {
+					lg.liveID = ""
+				}
+			}
+			AgyLogSettingsOf(chunk, &lg.AgyLogSettings)
 		}
-		AgyLogSettingsOf(text[:nl+1], &lg.AgyLogSettings)
 		rest := text[nl+1:]
 		if len(rest) > 4096 {
 			rest = rest[len(rest)-4096:]
@@ -714,11 +729,21 @@ func AgyConversations(s AgyScan, processes func() []AgyPaneProcs) AgyLook {
 		return out
 	}
 	list := strings.Join(pids, ",")
-	held := ParseLsofPresence(s.Run("lsof", "-a", "-p", list, "-d", "0-999", "-Fpn"), nil)
+	lsofOut := s.Run("lsof", "-a", "-p", list, "-d", "0-999", "-Fpn")
+	held := ParseLsofPresence(lsofOut, nil)
+	fromLog := parseLsofAgyLogs(lsofOut)
 	bestPid := map[string]int{}
 	for _, p := range ParseAgyPs(s.Run("ps", "-ww", "-E", "-o", "pid=,command=", "-p", list)) {
 		out.addPane(p.Value)
-		if id, ok := agyPairGet(held, p.Key); ok && id != "" {
+		// Prefer the process's own open CLI log when it reports an active
+		// Streaming conversation (covers /resume of a conversation already
+		// open in another agy instance, where flock fails and no presence
+		// lock fd is kept), falling back to its presence lock.
+		id, ok := agyPairGet(fromLog, p.Key)
+		if !ok || id == "" {
+			id, ok = agyPairGet(held, p.Key)
+		}
+		if ok && id != "" {
 			n, err := strconv.Atoi(p.Key)
 			if err != nil || n <= 0 {
 				n = math.MaxInt
@@ -727,6 +752,78 @@ func AgyConversations(s AgyScan, processes func() []AgyPaneProcs) AgyLook {
 				bestPid[p.Value] = n
 				out.setConversation(p.Value, id)
 			}
+		}
+	}
+	return out
+}
+
+// isAgyLogFile reports whether path looks like `<app data>/log/<name>.log`.
+func isAgyLogFile(file string) bool {
+	return strings.HasSuffix(file, ".log") && agyLogFileRe.MatchString(file)
+}
+
+// agyLogLiveForPid inspects a PID's open `<root>/log/*.log` files, matches
+// only the log whose header names pid itself (ignoring inherited/subagent logs),
+// and returns its active Streaming conversation ID ("" if none or stopped).
+func agyLogLiveForPid(pid string, files []string) string {
+	n, err := strconv.Atoi(pid)
+	if err != nil || n <= 0 || len(files) == 0 {
+		return ""
+	}
+	wantPid := float64(n)
+	agyLogs.mu.Lock()
+	defer agyLogs.mu.Unlock()
+	bestID, bestBorn := "", -1.0
+	bestFile := ""
+	for _, file := range files {
+		lg := agyLogOf(file)
+		if lg == nil || lg.pid != wantPid {
+			continue
+		}
+		agyLogNow(file, lg)
+		if lg.liveID != "" && (bestID == "" || lg.born > bestBorn) {
+			bestID, bestBorn, bestFile = lg.liveID, lg.born, file
+		}
+	}
+	if bestFile != "" {
+		agyNoteRoot(hostDirname(hostDirname(bestFile)))
+	}
+	return bestID
+}
+
+// parseLsofAgyLogs extracts PID → active Streaming conversation from open
+// `<root>/log/*.log` files already present in `lsof -Fpn` output.
+func parseLsofAgyLogs(text string) []AgyPair {
+	var order []string
+	byPid := map[string][]string{}
+	seen := map[string]bool{}
+	pid := ""
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "p") {
+			pid = line[1:]
+		} else if strings.HasPrefix(line, "n") && pid != "" {
+			file := line[1:]
+			if !isAgyLogFile(file) {
+				continue
+			}
+			key := pid + "\x00" + file
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if _, ok := byPid[pid]; !ok {
+				order = append(order, pid)
+			}
+			byPid[pid] = append(byPid[pid], file)
+		}
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	var out []AgyPair
+	for _, p := range order {
+		if id := agyLogLiveForPid(p, byPid[p]); id != "" {
+			out = append(out, AgyPair{p, id})
 		}
 	}
 	return out
@@ -782,12 +879,19 @@ func (s AgyScan) linuxPid(pid string, out *AgyLook, bestPid map[string]int) {
 		return
 	}
 	best, bestAt := "", 0.0
+	var logFiles []string
+	seenLogs := map[string]bool{}
 	for _, fd := range fds {
 		raw, err := os.Readlink(dir + "/fd/" + fd.Name())
 		if err != nil {
 			continue
 		}
 		target := decode([]byte(raw))
+		if isAgyLogFile(target) && !seenLogs[target] {
+			seenLogs[target] = true
+			logFiles = append(logFiles, target)
+			continue
+		}
 		id := PresenceConversation(target)
 		if id == "" {
 			continue
@@ -797,6 +901,9 @@ func (s AgyScan) linuxPid(pid string, out *AgyLook, bestPid map[string]int) {
 		if best == "" || at > bestAt {
 			best, bestAt = id, at
 		}
+	}
+	if live := agyLogLiveForPid(pid, logFiles); live != "" {
+		best = live
 	}
 	if best != "" {
 		n, err := strconv.Atoi(pid)

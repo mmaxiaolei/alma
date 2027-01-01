@@ -444,3 +444,106 @@ func TestChatStoreBacksOffOnRepeatedImmediateFollowReloads(t *testing.T) {
 		t.Fatalf("expected nudge spam to be bounded by chatFastBase (<=12 GETs in 300ms), got %d", delta)
 	}
 }
+
+// TestSyncSessionFromUnavailableAndEmptySession verifies that SyncSession wakes
+// an unavailable store (no_agent_session, sessionID == "") AND cancels an
+// active WS follow whose initial page carried an empty session_id when a
+// resumed session_id appears in the snapshot.
+func TestSyncSessionFromUnavailableAndEmptySession(t *testing.T) {
+	origIdle := chatUnavailableIdleWait
+	chatUnavailableIdleWait = 30 * time.Second
+	defer func() { chatUnavailableIdleWait = origIdle }()
+
+	var mu sync.Mutex
+	mode := "unavailable"
+	wsOpen := make(chan struct{}, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ws/herdr/chat" {
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer c.CloseNow()
+			select {
+			case wsOpen <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return
+		}
+		mu.Lock()
+		cur := mode
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch cur {
+		case "unavailable":
+			fmt.Fprint(w, `{"error":{"code":"no_agent_session","message":"none yet"}}`)
+		case "empty_no_sid":
+			fmt.Fprint(w, `{"page":{"start":0,"end":0,"items":[]}}`)
+		case "resumed":
+			fmt.Fprint(w, `{"session_id":"agy-resumed-1","page":{"start":0,"end":42,"items":[{"id":"u1","kind":"user","text":"hello"},{"id":"a1","kind":"assistant","text":"world"}]}}`)
+		}
+	}))
+	defer srv.Close()
+
+	// Case 1: unavailable (no_agent_session) -> SyncSession("agy-resumed-1")
+	s := NewChatStore(NewChatBackend("local", srv.URL), "p1")
+	s.Start()
+	defer stopChatAndWait(s)
+
+	waitFor := func(cond func() bool, desc string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s; state=%+v", desc, s.State())
+	}
+
+	waitFor(func() bool {
+		ph := s.State().Phase
+		return ph.Kind == "unavailable" && ph.Code == "no_agent_session"
+	}, "initial unavailable state")
+
+	mu.Lock()
+	mode = "resumed"
+	mu.Unlock()
+	s.SyncSession("agy-resumed-1")
+
+	waitFor(func() bool {
+		st := s.State()
+		return st.Phase.Kind == "ready" && len(st.Items) == 2 && st.Items[1].Text == "world"
+	}, "resumed items after SyncSession from unavailable")
+	stopChatAndWait(s)
+
+	// Case 2: active follow with empty session_id -> SyncSession("agy-resumed-1")
+	mu.Lock()
+	mode = "empty_no_sid"
+	mu.Unlock()
+	s2 := NewChatStore(NewChatBackend("local", srv.URL), "p2")
+	s2.Start()
+	defer stopChatAndWait(s2)
+
+	select {
+	case <-wsOpen:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for empty_no_sid ws open")
+	}
+	mu.Lock()
+	mode = "resumed"
+	mu.Unlock()
+	s2.SyncSession("agy-resumed-1")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st := s2.State()
+		if st.Phase.Kind == "ready" && len(st.Items) == 2 && st.Items[0].Text == "hello" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for resumed items after SyncSession from empty ws; state=%+v", s2.State())
+}
