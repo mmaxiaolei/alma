@@ -182,6 +182,7 @@ func (a *App) hdsSidebar(c *ui.Context, p *theme.Palette, op float32) {
 		a.hdsPollPRs(sel)
 		a.hdsPollLanded(sel) // hds_landed.go
 		a.hdsPollWsIcons(sel)
+		a.hdsPollRepoStatus(sel) // hds_repo.go (no-op unless hdsRepoOn)
 		a.hdsPollOngoing(sel) // hd_ongoing.go
 		// The computers' dialog, from the foot's menu (sb_foot_computer.go).
 		a.hdmManage(c, p, "hds", sel.Hosts.Hosts, func(id string) {
@@ -257,8 +258,8 @@ func hdsActivePane(sel hdsSel, route string) string {
 // hdsProjectOf is the workspace the sidebar shows, nil for all: one
 // closed since shows everything again.
 func (a *App) hdsProjectOf(sel hdsSel) *herdr.Workspace {
-	if sel.Host == nil || sel.Store == nil || a.hdsTreeOn() {
-		return nil // folders show every workspace
+	if sel.Host == nil || sel.Store == nil || a.hdsTreeOn() || a.hdsRepoOn() {
+		return nil // folders and repositories show every workspace
 	}
 	id := a.hdsProject(sel.Host.ID)
 	if id == "" {
@@ -880,7 +881,8 @@ func (a *App) hdsList(c *ui.Context, p *theme.Palette, sel hdsSel) {
 	}
 
 	tree := a.hdsTreeOn()
-	if len(snap.Workspaces) > 1 && !tree {
+	repo := a.hdsRepoOn()
+	if len(snap.Workspaces) > 1 && !tree && !repo {
 		a.hdsWorkspaces(c, p, sel, pid)
 	}
 	s.trayBlocked, s.trayDone = split.needUnits, parts.done
@@ -924,7 +926,7 @@ func (a *App) hdsList(c *ui.Context, p *theme.Palette, sel hdsSel) {
 		}
 		away()
 		return
-	case len(list) == 0 && (s.byWorkspace || tree) && project == nil && hdsAnyEmptySpace(snap):
+	case len(list) == 0 && (s.byWorkspace || tree || repo) && project == nil && hdsAnyEmptySpace(snap):
 		// Every workspace's last tab is closed: their names are the list.
 	case len(list) == 0:
 		hdsPlaceholder(c, p, i18n.T("herdr.sidebar.nothingHere", "No conversations here yet"), "", false, nil)
@@ -933,7 +935,7 @@ func (a *App) hdsList(c *ui.Context, p *theme.Palette, sel hdsSel) {
 	c.After(time.Minute - time.Duration(now.UnixNano())%time.Minute)
 	// Only a header with nothing above it sits close to the top.
 	first := len(urgent) == 0 && len(pinned) == 0 && len(snoozed) == 0 && (len(snap.Workspaces) <= 1 || a.hdsFilterOn())
-	if s.bySmart && !tree {
+	if s.bySmart && !tree && !repo {
 		if len(snoozed) > 0 {
 			a.hdsSnoozedSection(c, p, sel, snoozed, project == nil, activeTab, nowMs)
 		}
@@ -941,11 +943,13 @@ func (a *App) hdsList(c *ui.Context, p *theme.Palette, sel hdsSel) {
 		away()
 		return
 	}
-	if s.byWorkspace || tree {
+	if s.byWorkspace || tree || repo {
 		if len(snoozed) > 0 {
 			a.hdsSnoozedSection(c, p, sel, snoozed, project == nil, activeTab, nowMs)
 		}
-		if tree {
+		if repo {
+			a.hdsRepo(c, p, sel, shown, activeTab, nowMs)
+		} else if tree {
 			a.hdsTree(c, p, sel, shown, activeTab, nowMs)
 		} else {
 			a.hdsSpaces(c, p, sel, project, shown, activeTab, first, nowMs)
@@ -1725,7 +1729,11 @@ func (a *App) hdsRowFoldable(c *ui.Context, p *theme.Palette, sel hdsSel, cv her
 				}
 				hdsRowSpaceMark(c, p, look, bright, dimOp, twoLine, on) // whose chat it is, when the list holds every space's
 			} else {
-				m = dimEl(hdsAgentMark(c, p, agent, true, !active))
+				if agent == "" && a.hdsRepoOn() {
+					m = dimEl(hdsRepoTerminalMark(c, p, !active))
+				} else {
+					m = dimEl(hdsAgentMark(c, p, agent, true, !active))
+				}
 				if twoLine {
 					m.Margin(4.5, 0, 0, 0)
 				}
@@ -2180,6 +2188,10 @@ func (a *App) hdsCtxMenuView(c *ui.Context, p *theme.Palette, sel hdsSel) {
 		var subAt ui.Rect
 		hover := a.hds.ctxCoyote.over(c, panel, &s.ctxSubOpen)
 		panel.Children(func() {
+			if m.repo != nil {
+				a.hdsRepoCtxMenuItems(c, p, sel, m, open)
+				return
+			}
 			if m.smartCat != nil {
 				a.hdsSmartCatCtxMenuItems(c, p, sel, m, open)
 				return
@@ -2211,6 +2223,12 @@ func (a *App) hdsCtxMenuView(c *ui.Context, p *theme.Palette, sel hdsSel) {
 				return &hdsPending{kind: kind + "Tab", tab: *m.tab}
 			}
 			a.hdsSplitMenuItems(c, p, sel, m, open) // hdc_split.go
+			if m.ws != nil && a.hdsRepoOn() && sel.Store != nil {
+				if sbMenuItem(c, p, "new-chat", hdsIPlus, p.Foreground, i18n.T("herdr.newTab.title", "New chat"), p.Foreground, nil).Clicked() && open {
+					s.ctxMenu, s.ctxSubOpen = nil, ""
+					a.hdncNewChatIn(sel, *m.ws, nil)
+				}
+			}
 			if m.ws != nil && sel.Host != nil {
 				icon, iconFg, label := sbIPin, p.Foreground, i18n.T("herdr.menu.pin", "Pin")
 				if m.pinned {
@@ -2350,7 +2368,16 @@ func (a *App) hdsCtxMenuView(c *ui.Context, p *theme.Palette, sel hdsSel) {
 					s.ctxMenu = nil
 					a.hdsOpenFolders(*m.ws)
 				}
-				if m.ws.GitRepo && sbMenuItem(c, p, "worktree", hdciGitBranch, p.Foreground, i18n.T("herdr.menu.worktree", "Worktree…"), p.Foreground, nil).Clicked() && open {
+				if a.hdsRepoOn() {
+					if (m.ws.GitRepo || m.ws.WorktreeOf != "") && sbMenuItem(c, p, "repo-worktree", hdciGitBranch, p.Foreground, i18n.T("herdr.worktree.repo.newMenu", "New worktree…"), p.Foreground, nil).Clicked() && open {
+						s.ctxMenu = nil
+						a.hdsOpenRepoWorktree(sel, m.ws, "", "", herdr.WorktreeSourceRemote)
+					}
+					if sbMenuItem(c, p, "open-repo", artFIFolderOpen, p.Foreground, i18n.T("herdr.sidebar.openRepository", "Open repository…"), p.Foreground, nil).Clicked() && open {
+						s.ctxMenu = nil
+						a.hdsOpenRepository(sel, m.ws.Machine)
+					}
+				} else if m.ws.GitRepo && sbMenuItem(c, p, "worktree", hdciGitBranch, p.Foreground, i18n.T("herdr.menu.worktree", "Worktree…"), p.Foreground, nil).Clicked() && open {
 					s.ctxMenu = nil
 					a.hdsOpenWorktree(*m.ws)
 				}
@@ -2404,7 +2431,11 @@ func (a *App) hdsCtxMenuView(c *ui.Context, p *theme.Palette, sel hdsSel) {
 			if m.ws != nil && m.ws.WorktreeOf != "" {
 				if sbMenuItem(c, p, "remove-worktree", luTrash2, p.Destructive, i18n.T("herdr.menu.removeWorktree", "Remove worktree…"), p.Destructive, nil).Clicked() && open {
 					s.ctxMenu = nil
-					a.hdsAsk(&hdsPending{kind: "closeWorktree", ws: *m.ws})
+					if a.hdsRepoOn() {
+						a.hdsOpenRepoRemove(sel, *m.ws)
+					} else {
+						a.hdsAsk(&hdsPending{kind: "closeWorktree", ws: *m.ws})
+					}
 				}
 			}
 			if sbMenuItem(c, p, "close", hdsIX, p.Destructive, closeL, p.Destructive, nil).Margin(0).Clicked() && open {

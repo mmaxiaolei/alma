@@ -32,6 +32,7 @@ const (
 	hdsWsDeck     = "deck"
 	hdsWsDropdown = "dropdown"
 	hdsWsTree     = "tree" // no filter: the list is folders (hds_tree.go)
+	hdsWsRepo     = "repo" // no filter: the list is repositories and worktrees (hds_repo.go)
 
 	hdsWsStylePref = "alma.herdr.workspaceStyle"
 	// hdsWsCardsFolded is how many cards show before "N more".
@@ -53,7 +54,7 @@ var hdsWsCurve = ui.CubicBezier(.23, 1, .32, 1)
 type hdsWsChevronKey struct{}
 
 func hdsWsStyleOK(s string) bool {
-	return s == hdsWsFilter || s == hdsWsChips || s == hdsWsCards || s == hdsWsDeck || s == hdsWsDropdown || s == hdsWsTree
+	return s == hdsWsFilter || s == hdsWsChips || s == hdsWsCards || s == hdsWsDeck || s == hdsWsDropdown || s == hdsWsTree || s == hdsWsRepo
 }
 
 // hdsWsStat is what a card says of its space.
@@ -162,6 +163,7 @@ func (a *App) hdsWsStyleItems(c *ui.Context, p *theme.Palette) {
 		{hdsWsDeck, i18n.T("herdr.sidebar.wsStyleDeck", "Deck")},
 		{hdsWsDropdown, i18n.T("herdr.sidebar.wsStyleDropdown", "Dropdown")},
 		{hdsWsTree, i18n.T("herdr.sidebar.wsStyleTree", "Tree")},
+		{hdsWsRepo, i18n.T("herdr.sidebar.wsStyleRepo", "Repo / Worktree")},
 	} {
 		if hdsPopTick(c, p, "wsstyle-"+o.v, o.label, cur == o.v).Clicked() && s.moreMenu {
 			s.moreMenu = false

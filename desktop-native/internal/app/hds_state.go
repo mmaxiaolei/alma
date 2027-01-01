@@ -38,6 +38,7 @@ type hdsPending struct {
 type hdsCtxMenu struct {
 	tab       *herdr.Tab
 	ws        *herdr.Workspace
+	repo      *hdsRepoCtx // virtual repository parent (hds_repo.go)
 	group     *herdr.ThreadGroup
 	smartCat  *herdr.SmartCategory
 	groupTabs []string
@@ -189,6 +190,8 @@ type hdsState struct {
 	computerOf     string // the open conversation last frame (hds_by_computer.go)
 	// tree is the Tree style's folders (hds_tree.go).
 	tree hdsTreeState
+	// repo is the Repositories style's hierarchy state (hds_repo.go).
+	repo hdsRepoState
 	// wsStyle is how the workspace filter looks (hds_wsstyle.go): behind the
 	// filter icon, or chips, cards, a deck… over the list; wsCardsOpen shows every card; deckDX is a swipe so far.
 	wsStyle     string
@@ -301,6 +304,8 @@ type hdsState struct {
 	newWsDirsOpen          bool
 	folders                hdsFolders           // hds_folders.go
 	worktree               hdsWorktreeDlg       // hds_worktree.go
+	repoWt                 hdsRepoWtDlg         // hds_repo_worktree.go (4-source worktree dialog)
+	repoRm                 hdsRepoRmDlg         // hds_repo_worktree.go (enhanced remove dialog)
 	browse                 hdsBrowse            // hds_folder_browse.go
 	arch                   hdsArchive           // hds_archive.go
 	connSince              map[string]time.Time // per hostID: when connecting placeholder began (graceful degradation)

@@ -148,6 +148,8 @@ func (a *App) hdsToggle(c *ui.Context, p *theme.Palette, top float32) {
 				a.hdsTabs(c, p, r, side, waiting, almaUnread)
 			case ws != nil:
 				r.hdsHeaderName(c, p, sel, ws)
+			case r.hdsRepoOn() && sel.Reg != nil:
+				r.hdsRepoToggleHead(c, p, sel)
 			default:
 				ui.Box(c).Grow(1)
 			}

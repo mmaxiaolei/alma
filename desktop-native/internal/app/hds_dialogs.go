@@ -113,6 +113,8 @@ func (a *App) hdsChatDialogs(c *ui.Context, p *theme.Palette, sel hdsSel) {
 	a.hdsNewWorkspaceDialog(c, p, sel)
 	a.hdsFoldersDialog(c, p, sel)
 	a.hdsWorktreeDialog(c, p, sel)
+	a.hdsRepoWtDialog(c, p, sel)
+	a.hdsRepoRmDialog(c, p, sel)
 	a.hdsArchiveDialog(c, p, sel)
 }
 

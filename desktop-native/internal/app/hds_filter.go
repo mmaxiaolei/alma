@@ -104,6 +104,12 @@ func (a *App) hdsFilterMenu(c *ui.Context, p *theme.Palette, anchor ui.Element, 
 			s.moreMenu = false
 			a.hdsOpenNewWorkspace(sel)
 		}
+		if a.hdsRepoOn() {
+			if hdsPopItem(c, p, "openrepo", artFIFolderOpen, i18n.T("herdr.sidebar.openRepository", "Open repository…"), p.Foreground, !online).Clicked() && s.moreMenu {
+				s.moreMenu = false
+				a.hdsOpenRepository(sel, "")
+			}
+		}
 		if sel.State.CanArchive && sel.Store != nil {
 			if hdsPopItem(c, p, "archived", artGIArchive, i18n.T("herdr.archive.menu", "Past chats…"), p.Foreground, false).Clicked() && s.moreMenu {
 				s.moreMenu = false
@@ -211,7 +217,13 @@ func (a *App) hdsManageItems(c *ui.Context, p *theme.Palette, sel hdsSel, ws her
 		a.hdsAsk(&hdsPending{kind: "renameWorkspace", ws: ws})
 	})
 	item("folders", cmpFolderOpen, i18n.T("herdr.menu.folders", "Folders…"), p.Foreground, func() { a.hdsOpenFolders(ws) })
-	if ws.GitRepo {
+	if a.hdsRepoOn() {
+		if ws.GitRepo || ws.WorktreeOf != "" {
+			item("repo-worktree", hdciGitBranch, i18n.T("herdr.worktree.repo.newMenu", "New worktree…"), p.Foreground, func() {
+				a.hdsOpenRepoWorktree(sel, &ws, "", "", herdr.WorktreeSourceRemote)
+			})
+		}
+	} else if ws.GitRepo {
 		item("worktree", hdciGitBranch, i18n.T("herdr.menu.worktree", "Worktree…"), p.Foreground, func() { a.hdsOpenWorktree(ws) })
 	}
 	if sel.State.Muted != nil {
@@ -225,7 +237,11 @@ func (a *App) hdsManageItems(c *ui.Context, p *theme.Palette, sel hdsSel, ws her
 	hdsPopSep(c, p)
 	if ws.WorktreeOf != "" {
 		item("remove-worktree", luTrash2, i18n.T("herdr.menu.removeWorktree", "Remove worktree…"), p.Destructive, func() {
-			a.hdsAsk(&hdsPending{kind: "closeWorktree", ws: ws})
+			if a.hdsRepoOn() {
+				a.hdsOpenRepoRemove(sel, ws)
+			} else {
+				a.hdsAsk(&hdsPending{kind: "closeWorktree", ws: ws})
+			}
 		})
 	}
 	item("close", hdsIX, i18n.T("herdr.menu.closeWorkspace", "Close workspace…"), p.Destructive, func() {
@@ -237,7 +253,8 @@ func (a *App) hdsManageItems(c *ui.Context, p *theme.Palette, sel hdsSel, ws her
 // switched, and the workspaces' order.
 func (a *App) hdsGroupItems(c *ui.Context, p *theme.Palette, sel hdsSel) {
 	s := &a.hds
-	if !a.hdsTreeOn() { // folders are the grouping
+	listStyle := a.hdsTreeOn() || a.hdsRepoOn()
+	if !listStyle { // folders and repositories are the grouping
 		hdsSection(c, p, i18n.T("herdr.sidebar.grouping", "Grouping"), 3.25)
 		if hdsPopTick(c, p, "grp-status", i18n.T("herdr.sidebar.groupByStatus", "Group by status"), !s.byWorkspace && !s.bySmart).Clicked() && s.moreMenu {
 			s.moreMenu = false
@@ -258,8 +275,8 @@ func (a *App) hdsGroupItems(c *ui.Context, p *theme.Palette, sel hdsSel) {
 			}
 		}
 	}
-	if len(sel.State.Snapshot.Workspaces) > 1 || a.hdsTreeOn() {
-		if !a.hdsTreeOn() {
+	if len(sel.State.Snapshot.Workspaces) > 1 || listStyle {
+		if !listStyle {
 			hdsPopSep(c, p)
 		}
 		a.hdsWsStyleItems(c, p)
