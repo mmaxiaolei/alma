@@ -20,12 +20,21 @@ var (
 	// The mark on the choice in use, between the cursor and its name.
 	reBareMark = lazyre.New(`^[✓✔]\s+`)
 	// A search box's row: its prompt alone, or what was typed after it.
-	reBareSearch  = lazyre.New(`^[>❯›](\s.*)?$`)
-	reSentenceEnd = lazyre.New(`[.?!:;。？！：；…)）]$`)
+	reBareSearch = lazyre.New(`^[>❯›](\s.*)?$`)
+	// A search placeholder or query row drawn without a prompt glyph
+	// (agy /resume: "Type to search conversations..." or "Search: foo").
+	reBareSearchRow = lazyre.New(`(?i)^(type to search\b|search:(\s|$))`)
+	// A pagination summary row under a bare list (agy /resume: "[1-10 of 72 items]").
+	reBarePageInfo = lazyre.New(`(?i)^\[\d+(?:-\d+)?\s+of\s+\d+\s+items?\]$`)
+	reSentenceEnd  = lazyre.New(`[.?!:;。？！：；…)）]$`)
 	// A field's value after its name: "How you use Claude here   ‹ Mixed ›".
 	reBareValue = lazyre.New(`^(.*?\S)\s{2,}(‹\s*(.+?)\s*›|\S.*)$`)
-	reLeadSpace = lazyre.New(`^\s*`)
-	reEsc       = lazyre.New(`(?i)\besc(ape)?\b`)
+	// Plain setting values (without ‹ › or ◂ ▸) that ←/→ toggle in a bare
+	// settings dialog (e.g. Claude Code's "Also scan shell history   true").
+	reBareToggleValue = lazyre.New(`(?i)^(true|false|on|off|yes|no|enabled|disabled)$`)
+	reBareMetaGap     = lazyre.New(`\s{2,}`)
+	reLeadSpace       = lazyre.New(`^\s*`)
+	reEsc             = lazyre.New(`(?i)\besc(ape)?\b`)
 	// A hint in brackets belongs to a status line, not to a dialog's keys:
 	// "⠋ Thinking... (Enter/Esc to cancel)".
 	reParen = lazyre.New(`\([^()]*\)`)
@@ -39,6 +48,8 @@ var (
 	reAgyKeys = lazyre.New(`^Keyboard:\s`)
 	// agy's title over a dialog of its own: "Antigravity CLI  quota limit reached".
 	reAgyDialogTitle = lazyre.New(`^Antigravity CLI\s{2,}\S`)
+	// agy's tab switcher over /resume: "CLI    Other   (tab to cycle)".
+	reAgyTabBar = lazyre.New(`(?i)\(tab to cycle\)$`)
 )
 
 // agyDetailPairs: the rows of a list without numbers are agy's choices
@@ -266,6 +277,12 @@ func parseBareAt(raw []string) (*PendingPrompt, int) {
 			if lead != col {
 				return "", false, false
 			}
+			// Search boxes ("Type to search...", "Search: foo") and pagination
+			// counters ("[1-10 of 72 items]") share the list's indent in agy
+			// /resume; never absorb them as selectable choices.
+			if reBareSearchRow.MatchString(text) || reBarePageInfo.MatchString(text) {
+				return "", false, false
+			}
 		}
 		if k := reBareMark.FindString(text); k != "" {
 			return strings.TrimSpace(text[len(k):]), true, true
@@ -275,6 +292,23 @@ func parseBareAt(raw []string) (*PendingPrompt, int) {
 	isRow := func(i int) bool {
 		_, _, ok := rowAt(i)
 		return ok
+	}
+	// subDetail: an indented tree snippet directly under a choice row
+	// (agy /resume search match: "    └ ...matched text...").
+	subDetail := func(i int) (string, bool) {
+		if i == cur {
+			return "", false
+		}
+		line := strings.TrimRight(stripFrameLeft(raw[i]), " │┃║")
+		lead := len([]rune(reLeadSpace.FindString(line)))
+		if lead <= col {
+			return "", false
+		}
+		text := strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(text, "└ "); ok {
+			return strings.TrimSpace(rest), true
+		}
+		return "", false
 	}
 	// wrapped: row i is the rest of the row above it, wrapped to the
 	// pane's left edge. Never absorb a box border or divider row (├────┤).
@@ -297,6 +331,9 @@ func parseBareAt(raw []string) (*PendingPrompt, int) {
 		if blank(i) {
 			continue
 		}
+		if _, ok := subDetail(i); ok {
+			continue
+		}
 		if wrapped(i) {
 			j := i - 1
 			for j > 0 && wrapped(j) {
@@ -315,6 +352,10 @@ func parseBareAt(raw []string) (*PendingPrompt, int) {
 		if blank(i) {
 			continue
 		}
+		if _, ok := subDetail(i); ok {
+			last = i
+			continue
+		}
 		if !isRow(i) && !wrapped(i) {
 			break
 		}
@@ -331,16 +372,23 @@ func parseBareAt(raw []string) (*PendingPrompt, int) {
 		marked bool
 	}
 	var rows []bareRow
+	details := map[int]string{}
 	for i := first; i <= last; i++ {
 		if label, marked, ok := rowAt(i); ok {
 			rows = append(rows, bareRow{i, label, marked})
+		} else if d, ok := subDetail(i); ok && len(rows) > 0 {
+			prev := rows[len(rows)-1].i
+			if details[prev] == "" {
+				details[prev] = d
+			} else {
+				details[prev] += " " + d
+			}
 		} else if wrapped(i) && len(rows) > 0 {
 			rows[len(rows)-1].label += " " + strings.TrimSpace(trimFrame(raw[i]))
 		}
 	}
 	// agy's choices each with what it does under it: the second row of a
 	// pair is the first's detail, never a choice the cursor lands on.
-	details := map[int]string{}
 	labels, at := make([]string, len(rows)), -1
 	for k, r := range rows {
 		labels[k] = r.label
@@ -379,8 +427,16 @@ func parseBareAt(raw []string) (*PendingPrompt, int) {
 				// agy's Effort slider under its model list (tovelo, Discord):
 				// ←/→ move it from any row, the cursor never lands on it.
 				o.Label, o.Value, o.Cycles, o.Free = m[1], sliderLevel(raw[i], raw, i, h), true, true
-			default:
+			case reBareToggleValue.MatchString(v):
+				// A boolean/toggle setting row (Claude Code's "Also scan shell
+				// history   true"): ←/→ changes it.
 				o.Label, o.Value = m[1], v
+			default:
+				// Right-aligned display columns (e.g. agy /resume's workspace,
+				// step count, and age): keep selectable via Enter rather than
+				// treating it as a ←/→ setting field.
+				o.Label = m[1]
+				o.Meta = reBareMetaGap.ReplaceAllString(v, " · ")
 			}
 		}
 		if i == cur {
@@ -412,8 +468,9 @@ func parseBareAt(raw []string) (*PendingPrompt, int) {
 		above = above[1:]
 	}
 	// agy's title row over a dialog of its own ("Antigravity CLI  quota
-	// limit reached") names the program; the question is the row under it.
-	if len(above) > 1 && reAgyDialogTitle.MatchString(above[0]) {
+	// limit reached") or tab bar over /resume ("CLI    Other   (tab to cycle)")
+	// names the program/tab; the question is the row under it.
+	if len(above) > 1 && (reAgyDialogTitle.MatchString(above[0]) || reAgyTabBar.MatchString(above[0]) || (above[0] == "CLI" && above[1] == "")) {
 		above = above[1:]
 	}
 	for len(above) > 0 && above[0] == "" {
@@ -423,9 +480,10 @@ func parseBareAt(raw []string) (*PendingPrompt, int) {
 		above = above[:len(above)-1]
 	}
 	above = askingRowFirst(above)
-	// A search box over the list (pi's /model: "> " and what was typed)
-	// is no part of the question.
-	if n := len(above); n > 0 && reBareSearch.MatchString(above[n-1]) {
+	// A search box over the list (pi's /model: "> " and what was typed, or
+	// agy's /resume: "Type to search conversations..." / "Search: foo") is no
+	// part of the question.
+	if n := len(above); n > 0 && (reBareSearch.MatchString(above[n-1]) || reBareSearchRow.MatchString(above[n-1])) {
 		above = above[:n-1]
 		for len(above) > 0 && above[len(above)-1] == "" {
 			above = above[:len(above)-1]

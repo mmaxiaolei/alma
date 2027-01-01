@@ -1112,6 +1112,10 @@ func (a *App) hdcPromptOption(c *ui.Context, p *theme.Palette, ps *hdcPaneSt, pr
 						TextColor(p.MutedForeground).FillWidth().TextAlign(ui.Start)
 				}
 			})
+			if o.Meta != "" {
+				ui.Text(c.Key("meta"), o.Meta).FontSize(12.5).LineHeight(1.4).FontFeatures("tnum").
+					TextColor(p.MutedForeground).Shrink(0).NoWrap()
+			}
 		}
 
 		if pr.chosen == o.Number {

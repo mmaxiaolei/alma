@@ -27,6 +27,11 @@ type PromptOption struct {
 	// Free: ←/→ turn it wherever the cursor is, which never lands on its
 	// row (agy's Effort slider under its model list).
 	Free bool `json:"free,omitempty"`
+	// Meta: right-aligned read-only metadata beside a selectable choice
+	// (e.g. agy /resume's workspace, step count, and age). Unlike Value,
+	// clicking or pressing Enter selects the choice with Enter rather than
+	// cycling it with ←/→.
+	Meta string `json:"meta,omitempty"`
 	// Detail: what the choice means, from the agent's transcript (an
 	// AskUserQuestion option's description; AlignPrompt).
 	Detail string `json:"detail,omitempty"`

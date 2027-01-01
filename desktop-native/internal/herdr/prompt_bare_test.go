@@ -415,3 +415,124 @@ func TestParsePromptBareAgyQuota(t *testing.T) {
 		t.Fatalf("model list %+v", p)
 	}
 }
+
+// agy 1.6.1's /resume ("Conversations") dialog: two-space-indented header,
+// search placeholder, multi-column conversation rows (title, workspace, steps,
+// age), and "[1-10 of 72 items]" pagination footer. Before the fix, every row's
+// right-hand columns matched reBareValue's default branch as a setting Value,
+// so clicking or pressing Enter sent "right" (next page) instead of "enter",
+// and "Conversations", "Type to search...", and "[1-10 of 72 items]" were
+// absorbed as bogus options.
+const agyResumeScreen = `────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   CLI    Other   (tab to cycle)
+
+  Conversations
+  Type to search conversations...  (type title:<query> to filter by title)
+> Modify Fork Bundle ID                                                                 alma     290 steps        2m ago
+  Modern Expense Tracker App Development                                               xcost     468 steps        6h ago
+  Project Security and Privacy Analysis                                                          114 steps        6h ago
+  Local Compilation And Testing                                                         alma     200 steps       15h ago
+  [1-10 of 72 items]
+
+Keyboard: ↑/↓ Navigate  ←/→ Page  ctrl+f Grouped View  enter Select  f2 Rename  f4 Delete  tab Switch Tab
+  esc Go back / Clear search
+
+                                                                                              auto · Gemini Neon · xhigh
+`
+
+const agyResumeSearchScreen = `────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   CLI
+
+  Conversations
+  Search: alma
+
+> Modify Fork Bundle ID                                                                 alma     290 steps        2m ago
+    └ updated bundle id config
+  Local Compilation And Testing                                                         alma     200 steps       15h ago
+    └ build and verify locally
+  Fix Build Error                                                                  herdr-app     328 steps        1d ago
+    └ checked alma build flags
+
+Keyboard: ↑/↓ Navigate  ←/→ Page  ctrl+f Grouped View  enter Select  f2 Rename  f4 Delete  tab Switch Tab
+  esc Go back / Clear search
+`
+
+func TestParsePromptBareAgyResume(t *testing.T) {
+	if !ScreenDialog(agyResumeScreen) || InputBoxShows(agyResumeScreen) {
+		t.Fatal("agy /resume dialog was not recognized")
+	}
+	p := ParsePrompt(agyResumeScreen)
+	if p == nil {
+		t.Fatal("no prompt parsed for agy /resume")
+	}
+	if !p.Bare || !p.Cancel {
+		t.Fatalf("Bare=%v Cancel=%v, want true/true", p.Bare, p.Cancel)
+	}
+	if p.Question == nil || *p.Question != "Conversations" {
+		t.Fatalf("question = %v, want Conversations", p.Question)
+	}
+	if p.Cursor != 0 {
+		t.Fatalf("cursor = %d, want 0", p.Cursor)
+	}
+	want := []struct {
+		label string
+		meta  string
+	}{
+		{"Modify Fork Bundle ID", "alma · 290 steps · 2m ago"},
+		{"Modern Expense Tracker App Development", "xcost · 468 steps · 6h ago"},
+		{"Project Security and Privacy Analysis", "114 steps · 6h ago"},
+		{"Local Compilation And Testing", "alma · 200 steps · 15h ago"},
+	}
+	if len(p.Options) != len(want) {
+		t.Fatalf("got %d options (%+v), want %d", len(p.Options), p.Options, len(want))
+	}
+	for i, w := range want {
+		o := p.Options[i]
+		if o.Label != w.label || o.Meta != w.meta {
+			t.Errorf("option %d = {Label:%q Meta:%q}, want {Label:%q Meta:%q}", i, o.Label, o.Meta, w.label, w.meta)
+		}
+		if o.Value != "" || o.Cycles || o.Free {
+			t.Errorf("option %d must not be a toggle field (Value=%q Cycles=%v Free=%v)", i, o.Value, o.Cycles, o.Free)
+		}
+	}
+	if s, ok := p.StepsTo(p.RowOfOption(2)); !ok || s != 2 {
+		t.Fatalf("steps to row 2 = (%d, %v), want (2, true)", s, ok)
+	}
+
+	// Cursor moved down 2 rows.
+	moved := strings.Replace(
+		strings.Replace(agyResumeScreen, "> Modify Fork Bundle ID", "  Modify Fork Bundle ID", 1),
+		"  Project Security and Privacy Analysis", "> Project Security and Privacy Analysis", 1,
+	)
+	pm := ParsePrompt(moved)
+	if pm == nil || pm.Cursor != 2 || len(pm.Options) != 4 {
+		t.Fatalf("moved = %+v", pm)
+	}
+	if s, ok := pm.StepsTo(pm.RowOfOption(0)); !ok || s != -2 {
+		t.Fatalf("moved steps to row 0 = (%d, %v), want (-2, true)", s, ok)
+	}
+
+	// Active search with "Search: alma" and indented "└ ..." match snippets.
+	ps := ParsePrompt(agyResumeSearchScreen)
+	if ps == nil {
+		t.Fatal("no prompt parsed for agy /resume search")
+	}
+	if ps.Question == nil || *ps.Question != "Conversations" {
+		t.Fatalf("search question = %v, want Conversations", ps.Question)
+	}
+	if len(ps.Options) != 3 || ps.Cursor != 0 {
+		t.Fatalf("search options len=%d cursor=%d: %+v", len(ps.Options), ps.Cursor, ps.Options)
+	}
+	if ps.Options[0].Detail != "updated bundle id config" || ps.Options[1].Detail != "build and verify locally" || ps.Options[2].Detail != "checked alma build flags" {
+		t.Errorf("search details = %+v", ps.Options)
+	}
+	for i, o := range ps.Options {
+		if o.Value != "" || o.Cycles {
+			t.Errorf("search option %d has Value=%q Cycles=%v", i, o.Value, o.Cycles)
+		}
+	}
+}
